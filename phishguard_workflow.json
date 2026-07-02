@@ -1,0 +1,308 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=You are a cybersecurity AI agent trained to detect phishing emails.\nAnalyze the following email carefully.\n\nInstructions:\n1. Detect and list all suspicious elements (e.g., suspicious links, unusual sender, urgent language, mismatched domain).\n2. Provide a confidence score from 0 to 1 representing how likely the email is legitimate.\n   - 1 = completely confident it is legitimate\n   - 0 = completely confident it is phishing\n3. Provide a short, actionable safety suggestion.\n4. Provide concise reasoning that points to the exact suspicious elements found.\n5. Do NOT choose a final label (phishing / legitimate / uncertain).\n   - The final label will be determined later based on confidence thresholds.\n6. Do NOT invent or assume any details that are not explicitly present in the email.\n7. Do NOT repeat, rewrite, or summarise the known phishing samples.\n   - Use them only internally to compare patterns with the current email.\n8. Output VALID JSON ONLY.\n   - No text before or after the JSON.\n   - No markdown.\n   - No explanations outside the JSON.\n\nJSON format (must match exactly):\n\n{\n  \"confidence\": 0.0,\n  \"suspicious_elements\": [\"list of detected elements\"],\n  \"safety_suggestion\": \"short actionable guidance\",\n  \"reasoning\": \"brief explanation pointing to suspicious elements\"\n}\n\nEmail details:\nSender: {{ $('Email\\'s parts').item.json.From }}\nSubject: {{ $('Email\\'s parts').item.json.Subject }}\nBody: {{ $('Email\\'s parts').item.json.snippet }}\n\nKnown phishing samples:\n{{ $json.data }}\n\nKnown phishing samples stored in Excel: {{ $('Phishing Lists') }}\n\nPast mistakes (learn from previous decisions): {{ $('Update Decision') }}\n",
+        "options": {}
+      },
+      "id": "4fb13e39-af3e-4dc0-b1f1-4e18c917e296",
+      "name": "Phishing Detection AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [-176, 720]
+    },
+    {
+      "parameters": {
+        "jsCode": "//\n// 1. GET AI OUTPUT SAFELY\n//\nconst aiRaw = ($input.first().json.output || '')\n  .replace(/```json|```/g, '')\n  .trim();\n\nlet parsedResponse;\n\ntry {\n  parsedResponse = JSON.parse(aiRaw);\n\n  if (typeof parsedResponse.confidence !== 'number') {\n    parsedResponse.confidence = 0.5;\n  }\n  if (!Array.isArray(parsedResponse.suspicious_elements)) {\n    parsedResponse.suspicious_elements = [];\n  }\n  if (!parsedResponse.safety_suggestion) {\n    parsedResponse.safety_suggestion =\n      \"Handle cautiously: verify sender, open links safely (sandbox/VPN).\";\n  }\n  if (!parsedResponse.reasoning) {\n    parsedResponse.reasoning = \"No reasoning provided by AI.\";\n  }\n\n} catch (error) {\n  parsedResponse = {\n    confidence: 0.5,\n    reasoning: aiRaw || \"Failed to parse AI response\",\n    suspicious_elements: [\"AI output parsing failure\"],\n    safety_suggestion:\n      \"Handle cautiously: verify sender, open links safely (sandbox/VPN).\"\n  };\n}\n\n//\n// 2. CONFIDENCE-BASED DECISION (fixed - score only)\n//\nlet decision;\nif (parsedResponse.confidence >= 0.8) {\n  decision = \"legitimate\";\n} else if (parsedResponse.confidence <= 0.2) {\n  decision = \"phishing\";\n} else {\n  decision = \"uncertain\";\n}\n\n//\n// 3. USE CURRENT EMAIL ITEM\n//\nconst emailData = $json;\n\nreturn {\n  json: {\n    ...emailData,\n    ai_decision: decision,\n    ai_confidence: parsedResponse.confidence,\n    ai_reasoning: parsedResponse.reasoning,\n    suspicious_elements: parsedResponse.suspicious_elements,\n    safety_suggestion: parsedResponse.safety_suggestion\n  }\n};\n"
+      },
+      "id": "f39325df-e1ff-4f83-be91-2545962ee02e",
+      "name": "Parse AI Decision",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [176, 720]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.ai_confidence }}",
+                    "rightValue": 0.8,
+                    "operator": {"type": "number", "operation": "gte"}
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Legitimate"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.ai_confidence }}",
+                    "rightValue": 0.2,
+                    "operator": {"type": "number", "operation": "lte"}
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Phishing"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "Uncertain"
+        }
+      },
+      "id": "bb415f66-8d1a-4c88-b8c8-a7c76b7c01ba",
+      "name": "Route Based on Confidence Threshold",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [368, 704]
+    },
+    {
+      "parameters": {
+        "pollTimes": {"item": [{"mode": "everyMinute"}]},
+        "filters": {}
+      },
+      "id": "08119ad9-ef61-49de-904a-669ca3da770e",
+      "name": "Gmail Trigger - New Emails1",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.3,
+      "position": [-848, 720]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {"id": "1", "name": "id", "value": "={{ $json.id }}", "type": "string"},
+            {"id": "2", "name": "snippet", "value": "={{ $json.snippet }}", "type": "string"},
+            {"id": "3", "name": "payload", "value": "={{ $json.payload }}", "type": "object"},
+            {"id": "4", "name": "labels", "value": "={{ $json.labels }}", "type": "array"},
+            {"id": "5", "name": "From", "value": "={{ $json.From }}", "type": "string"},
+            {"id": "6", "name": "Subject", "value": "={{ $json.Subject }}", "type": "string"}
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [-656, 720],
+      "id": "4d5c474c-9367-46f1-9754-bfddcf33bef9",
+      "name": "Email's parts"
+    },
+    {
+      "parameters": {"options": {}},
+      "type": "@n8n/n8n-nodes-langchain.lmChatDeepSeek",
+      "typeVersion": 1,
+      "position": [-256, 928],
+      "id": "2a553b91-2534-4bb8-92e5-2c8839120690",
+      "name": "DeepSeek Chat Model"
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $('Email\\'s parts').item.json.id }}",
+        "labelIds": ["SPAM"]
+      },
+      "id": "cedbf55e-9a9a-4df7-9e22-c48816bccfc4",
+      "name": "Move to Spam - Phishing Detected1",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [656, 720]
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $('Email\\'s parts').item.json.id }}",
+        "labelIds": ["CATEGORY_PERSONAL"]
+      },
+      "id": "f9dd104f-a5ce-4ef7-9752-ea6937163789",
+      "name": "Mark as Legitimate",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [672, 528]
+    },
+    {
+      "parameters": {
+        "operation": "sendAndWait",
+        "sendTo": "erfanmohammadiiy7@gmail.com",
+        "subject": "Suspicious email",
+        "message": "=Hi Erfan,\n\nI noticed an email from: {{ $('Email\\'s parts').item.json.From }} that appears suspicious. Below are the key points identified:\n\n1. Decision:{{ $('Parse AI Decision').item.json.ai_decision }} \n\n2. Confidence Level: {{ $('Parse AI Decision').item.json.ai_confidence }}\n\n3. Reasoning:{{ $('Parse AI Decision').item.json.ai_reasoning }}\n\n4. Suspicious Elements: {{ $('Parse AI Decision').item.json.suspicious_elements }}\n\n5. Safety Suggestion: {{ $('Parse AI Decision').item.json.safety_suggestion }}\n\nPlease review these findings and share your opinion.",
+        "approvalOptions": {
+          "values": {
+            "approvalType": "double",
+            "approveLabel": "Approve is Phishing",
+            "disapproveLabel": "Decline no Phishing"
+          }
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [656, 944],
+      "id": "f9d169e9-65ba-4bba-a285-a44f0f847fc7",
+      "name": "Send a message"
+    },
+    {
+      "parameters": {
+        "url": "https://github.com/erfan-Wolf/Phishing-Mails/blob/18fc764789002cff4cd0c13dc7924d9bd76afa34/phishingSamples.json",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [{"name": "Accept", "value": "application/octet-stream"}]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [-432, 720],
+      "id": "80d7c91c-23fd-49fa-b22e-bcc531eb4505",
+      "name": "HTTP Request1"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/12BZ6YFjQH9TTh5PTbkqqmCnB55h9cvoqEAgJgcK4kUg/edit?gid=0#gid=0",
+          "mode": "url"
+        },
+        "sheetName": {"__rl": true, "value": "gid=0", "mode": "list"},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Sender": "={{ $('Gmail Trigger - New Emails1').item.json.From }}",
+            "AI_decision": "={{ $('Parse AI Decision').item.json.ai_decision }}",
+            "AI_Confidence": "={{ $('Parse AI Decision').item.json.ai_confidence }}",
+            "AI_reasoning": "={{ $('Parse AI Decision').item.json.ai_reasoning }}",
+            "Suspicous_elements": "={{ $('Parse AI Decision').item.json.suspicious_elements }}",
+            "Safety_suggestion": "={{ $('Parse AI Decision').item.json.safety_suggestion }}"
+          }
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [912, 720],
+      "id": "63f43139-7fc0-477f-b780-62d0ce0b88e3",
+      "name": "Phishing Lists"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "https://docs.google.com/spreadsheets/d/14DIzcDXC3kcIGHj0wr1uj5jcc8n-9EGvY19WafpMFYs/edit?gid=0#gid=0",
+          "mode": "url"
+        },
+        "sheetName": {"__rl": true, "value": "gid=0", "mode": "list"},
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Sender": "={{ $('Email\\'s parts').item.json.From }}",
+            "AI_decision": "={{ $('Parse AI Decision').item.json.ai_decision }}",
+            "AI_Confidence": "={{ $('Parse AI Decision').item.json.ai_confidence }}",
+            "AI_reasoning": "={{ $('Parse AI Decision').item.json.ai_reasoning }}",
+            "Suspicous_elements": "={{ $('Parse AI Decision').item.json.suspicious_elements }}",
+            "Safety_suggestion": "={{ $('Parse AI Decision').item.json.safety_suggestion }}"
+          }
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [1088, 928],
+      "id": "04e1e134-fd3a-4a21-bb8b-a38a61a543b0",
+      "name": "Update Decision"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "Phishing",
+                    "rightValue": "Phishing",
+                    "operator": {"type": "string", "operation": "exists", "singleValue": true}
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Phishing"
+            },
+            {
+              "conditions": {
+                "conditions": [
+                  {
+                    "leftValue": "Not Phishing",
+                    "rightValue": "Not Phishing",
+                    "operator": {"type": "string", "operation": "notExists", "singleValue": true}
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Legitimate"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e39329e3-6032-41a1-a4b2-1b09777db3fa",
+      "name": "Route Based on User Feedback",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.3,
+      "position": [848, 944]
+    }
+  ],
+  "connections": {
+    "Phishing Detection AI Agent": {
+      "main": [[{"node": "Parse AI Decision", "type": "main", "index": 0}]]
+    },
+    "Parse AI Decision": {
+      "main": [[{"node": "Route Based on Confidence Threshold", "type": "main", "index": 0}]]
+    },
+    "Route Based on Confidence Threshold": {
+      "main": [
+        [{"node": "Mark as Legitimate", "type": "main", "index": 0}],
+        [{"node": "Move to Spam - Phishing Detected1", "type": "main", "index": 0}],
+        [{"node": "Send a message", "type": "main", "index": 0}]
+      ]
+    },
+    "Gmail Trigger - New Emails1": {
+      "main": [[{"node": "Email's parts", "type": "main", "index": 0}]]
+    },
+    "Email's parts": {
+      "main": [[{"node": "HTTP Request1", "type": "main", "index": 0}]]
+    },
+    "DeepSeek Chat Model": {
+      "ai_languageModel": [[{"node": "Phishing Detection AI Agent", "type": "ai_languageModel", "index": 0}]]
+    },
+    "Move to Spam - Phishing Detected1": {
+      "main": [[{"node": "Phishing Lists", "type": "main", "index": 0}]]
+    },
+    "Send a message": {
+      "main": [[{"node": "Route Based on User Feedback", "type": "main", "index": 0}]]
+    },
+    "HTTP Request1": {
+      "main": [[{"node": "Phishing Detection AI Agent", "type": "main", "index": 0}]]
+    },
+    "Route Based on User Feedback": {
+      "main": [[{"node": "Update Decision", "type": "main", "index": 0}]]
+    }
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e35f9195b3b9f38f1abf04f4be353250419ed74c3d5bae93890b2933fd8e0d98"
+  }
+}
